@@ -72,6 +72,8 @@ allowlist = [
     "hazards.fema.gov",
     "epqs.nationalmap.gov",
     "geocode.arcgis.com",
+    "api.open-meteo.com",
+    "api.weather.gov",
 ]
 
 [deployment.persistence]
