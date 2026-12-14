@@ -85,6 +85,38 @@ Gates connect to each other through chemical bonding patterns:
 
 ### Infrastructure
 
+- All **13/13 NUCLEUS primals** deployed and healthy — **zero debt** (L1 clean, MethodGate enforced)
+- **8/8 springs** at Tier 4 IPC-first — 8,486+ tests, LTEE reproductions active
+- **Zero open upstream gaps** — NestGate Session 60, all per-primal debt closed
+- BTSP Phase 3 AEAD, Wire Standard L3, 5-tier discovery hierarchy — all converged
+- Full provenance chain: BLAKE3 → rhizoCrypt DAG → loamSpine ledger → sweetGrass braid
+- **Physical topology**: INTERNET → ATT BGW320 (passthrough) → Flint H1 (edge router, plasma membrane) → CRS310 (L2 backbone, 10G/2.5G) → gates. WireGuard overlay (10.13.37.0/24) via golgi VPS. sporeGate is hot-pluggable compute — unplugging it does NOT kill the network
+- **NestGate content pipeline SHIPPED** (Session 60): 8 `content.*` methods on 4 transports. H2-05 **DONE**, H2-06–09 **UNBLOCKED**
+- **Static observer surface**: pre-rendered HTML via pappusCast, centralized dark theme, Rust-validated (darkforest `--suite observer`)
+- **`composition.deploy(graph)` WIRED**: `nucleus-deploy deploy --graph-deploy` reads graph TOML, starts primals in dependency order. **`--uds-only`**: suppresses TCP ports for VPS standard (zero-port mode)
+- **Agent composition WIRED**: `tower_agent.toml` graph + `signal_executor.sh` bridge — Squirrel `signal_plan` → biomeOS `signal.dispatch` agent loop. 5 compositions: tower, agent, node, nest, full
+- **cellMembrane LIVE — Nest Atomic composition**: fieldMouse deployment on [RELAY_PUBLIC] (DigitalOcean nyc1, **$12/mo 2GB RAM**). **11 services, 7 primals**: Tower (BearDog :9100, SkunkBat :9140, Songbird :3478) + Nest (NestGate :9500, rhizoCrypt :9602, loamSpine :9700, sweetGrass :9850) + RustDesk :21115-17 + Caddy TLS :80/:443 + petalTongue :8080 + BearDog TLS shadow :8443. **Channel 3 TLS LIVE**: `membrane.primals.eco` ACME cert. 1.6GB RAM free. Hardened (fail2ban, UFW, tmpfiles.d). DO token encrypted (BearDog AES-256-GCM). Private ops repo: `gardens/cellMembrane`
+- **BTSP dual-auth shadow ACTIVE**: BTSPAuthenticator plugin live on JupyterHub — PAM + ionic token dual-accept
+- **Provenance pipeline validated**: Full 9-phase pipeline through trio (rhizoCrypt DAG + loamSpine spine + sweetGrass braid). Merkle root + ed25519 witness braid operational
+- **DNS + DNSSEC LIVE**: Cloudflare NS (alfie/serena.ns.cloudflare.com) with DNSSEC enabled (DS at Porkbun, keyTag 2371, alg 13). Site LIVE + HARDENED at primals.eco
+- **Continuous membrane telemetry**: `nucleus-deploy telemetry` probes both membranes (VPS + gate). `nucleus-deploy summary` produces rolling 7-day `validation/baselines/membrane_7day.toml`
+- **darkforest --scope outer**: **26/26 PASS** — clean sweep against live primals.eco (OTR/OHT/ODP/OFG/ODN/OMS). DNSSEC live. Formal report: `specs/DARKFOREST_OUTER_MEMBRANE_REPORT.md`
+- **darkforest --suite membrane**: 21 PASS, 0 FAIL against live cellMembrane VPS (MEM-01 through MEM-17). Password auth disabled, fail2ban active, credentials 600/root, no unexpected listeners
+- **Dark Forest Glacial Gate PASS**: `validation/dark_forest_gate_local.sh` — 33 structural checks across 5 pillars. All deploy graphs carry `secure_by_default = true`
+- **Deep debt evolution COMPLETE**: deploy.sh modularized (now `nucleus-deploy deploy`, archived in `deploy/legacy/`), darkforest pentest/crypto split into submodules, tunnelKeeper clone optimization, all workload TOMLs gate-agnostic (`$SPRINGS_ROOT`), deploy scripts use `$ECOPRIMALS_ROOT`
+- **lithoSpore 7/7 modules PASS Tier 2** (75/75 checks, 117 tests): Rust validation for fitness, mutations, alleles, citrate, biobricks, breseq, anderson. Cross-tier parity 7/7 MATCH (Python ↔ Rust). Tier 3 wired (trio JSON-RPC, graceful degradation)
+- **Provenance trio graph capabilities reconciled**: GAP-36 canonical names (`dag.*`, `spine.*`, `braid.*`) aligned across `nucleus_complete.toml`, `rootpulse_commit.toml`, and `provenance_pipeline.sh` (now `nucleus-deploy provenance`, archived in `deploy/legacy/`)
+- **BTSP dual-auth plugin BUILT** (H2-01): `deploy/jupyterhub_btsp_auth.py` — BTSPAuthenticator with PAM fallback, auth logging, pre_spawn_hook. `deploy/deploy_btsp_auth_shadow.sh` for shadow run management
+- **`biomeos.spring_status` IMPLEMENTED** (v4.56): Binary discovery + workload counts. Registry at **502+ methods** (Wave 136a). NC-1 **CODE COMPLETE** — `biomeos-pseudospore` + emit materialization shipped. Live column U gated on VPS deploy
+- **API methods RESOLVED**: `nestgate.artifact_query`, `rhizocrypt.dag_summary` covered by existing shipped methods
+- **Wave 56 deployment standard**: `deploy.sh --uds-only` (now `nucleus-deploy deploy --uds-only`, archived in `deploy/legacy/`) suppresses TCP ports across all 13 primals (VPS standard). `deploy_graph.sh` + `deploy_primal_start.sh` + `deploy_health_check.sh` all UDS-aware. Socket-based health checks in UDS-only mode. `primalspring checksums` + `primalspring registry` replace shell validation scripts
+- **Wave 64 Rust evolution**: All deploy scripts evolved to idiomatic Rust — `nucleus-deploy` binary with 9 subcommands: `security`, `provenance`, `deploy`, `spore`, `telemetry`, `summary`, `verify`, `provision`, `dns`. `clap` CLI, `tokio` async, zero `unwrap()` in production, `unsafe_code = "forbid"` in all Cargo.toml. Security module split into `security/` directory (6 submodules). Bash originals deprecated in place. Cloudflare artifacts fossilized to `deploy/legacy/`. **265 Rust tests PASS** (darkforest 149, tunnelKeeper 48+1 ignored, nucleus-deploy 49, nucleus-primals 19)
+- **Wave 58 deep debt**: Blocking I/O evolved to `tokio::task::spawn_blocking` (health.rs). Discovery transport evolved from HTTP POST to newline-delimited JSON-RPC (matching primal wire format). Silent JSON serialization bugs fixed (`unwrap_or_default` → error propagation). `chrono` dependency removed (pure `std::time`). Deploy script hardcoded ports wired to `nucleus_config.sh` variables. Transport module ungated (+9 tests), pentest coverage expanded (+12 tests), health.rs async load fix. 14 deploy scripts evolved from hardcoded IPs/hostnames to `nucleus_config.sh` variables
+- **Wave 55 deep debt**: `yaml_serde` (libyaml C) → `serde-saphyr` (pure Rust, panic-free). `net.rs` refactored with shared HTTP helpers. Zero clippy pedantic+nursery warnings. `deny.toml` bans `unsafe-libyaml`. darkforest zero C deps
+- **Upstream zero gate debt**: primalSpring v0.9.39 — 167 scenarios. All 14 primals pulled to latest. Deploy graphs 19/19 `secure_by_default`. `deny.toml` enforced. `--uds-only` VPS standard shipped
+- **Wave 38 sovereignty shadow FULL PASS**: `graphs/sovereignty_shadow.toml` — 5-track parity proof + DNS. Orchestrator: **6 PASS, 0 FAIL, 0 SKIP**. S1 TLS **LIVE** (13ms vs 163ms CF), S2 NAT **LIVE** (100% reachable), S3 content **LIVE** (TTFB 68ms vs 111ms GH), S4 auth **SHADOW LIVE** (cutover pending), S5 DNS **DEPLOYED** (NS cutover pending) (knot-dns DNSSEC). **Nest Atomic** deployed: NestGate v2.1.0, rhizoCrypt v0.14.0, loamSpine v0.9.16, sweetGrass v0.7.34 — provenance trio 10/10 PASS. 11 services, 7 primals on VPS
+
+
 - All **17/17 primals** compiled and deployed — 14 via NUCLEUS systemd, dromedary + biomeOS separate services
 - Full provenance chain: BLAKE3 → rhizoCrypt DAG → loamSpine ledger → sweetGrass braid (21 braids)
 - **Physical topology (Two Houses)**:
