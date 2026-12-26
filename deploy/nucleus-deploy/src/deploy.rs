@@ -335,6 +335,10 @@ async fn status_all(cfg: &NucleusConfig) -> Result<(), DeployError> {
 
     let bin_dir = cfg.plasmidbin_dir.join("primals");
     let mut running_count = 0u32;
+    // plasmidBin/primals can hold redundant entries for the same binary
+    // (e.g. both `biomeos` and `biomeos.exe`); their patterns substring-match
+    // the same running process. Dedupe by PID so each primal counts once.
+    let mut seen_pids: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     if let Ok(mut entries) = fs::read_dir(&bin_dir).await {
         let mut names = Vec::new();
@@ -346,6 +350,9 @@ async fn status_all(cfg: &NucleusConfig) -> Result<(), DeployError> {
         for name in &names {
             let pattern = format!("{}/primals/{name}", cfg.plasmidbin_dir.display());
             if let Some(pid) = process::find_pid_by_pattern(&pattern).await {
+                if !seen_pids.insert(pid.clone()) {
+                    continue; // already reported this process
+                }
                 eprintln!("  {name}: PID {pid} — RUNNING");
                 running_count += 1;
             }
@@ -592,13 +599,15 @@ mod tests {
         assert!(p.contains(&"beardog"));
         assert!(p.contains(&"songbird"));
         assert!(p.contains(&"skunkbat"));
-        assert_eq!(p.len(), 3);
+        // COMP_TOWER = beardog + songbird + skunkbat + dromedary (sovereign TLS).
+        assert_eq!(p.len(), 4);
     }
 
     #[test]
-    fn full_has_all_13_primals() {
+    fn full_has_all_17_primals() {
+        // COMP_FULL is the authoritative 17-primal NUCLEUS composition.
         let p = primals_for_composition(Composition::Full);
-        assert_eq!(p.len(), 13);
+        assert_eq!(p.len(), 17);
         assert!(p.contains(&"beardog"));
         assert!(p.contains(&"petaltongue"));
     }

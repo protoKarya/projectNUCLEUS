@@ -649,7 +649,13 @@ compositions:
         let comp = CompositionGraph {
             name: "tower".into(),
             kind: "Tower".into(),
-            members: vec!["beardog".into(), "songbird".into(), "skunkbat".into()],
+            // Must match nucleus_primals::COMP_TOWER exactly (incl. dromedary).
+            members: vec![
+                "beardog".into(),
+                "songbird".into(),
+                "skunkbat".into(),
+                "dromedary".into(),
+            ],
             dependencies: HashMap::new(),
             auto_start: true,
             priority: 0,

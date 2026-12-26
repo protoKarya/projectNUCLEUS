@@ -109,9 +109,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_config_has_all_15_ports() {
+    fn default_config_has_all_19_ports() {
+        // PRIMALS is the authoritative registry (nucleus-primals): 17 deployable
+        // + rhizocrypt-rpc alias + primalspring validation spring = 19 endpoints.
         let cfg = NucleusConfig::from_env();
-        assert_eq!(cfg.all_primal_ports().len(), 15);
+        assert_eq!(cfg.all_primal_ports().len(), 19);
     }
 
     #[test]

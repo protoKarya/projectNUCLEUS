@@ -103,10 +103,15 @@ fn try_biomeos_discovery(host: &str) -> Vec<ResolvedPrimal> {
         .filter_map(|entry| {
             let name = entry.get("name")?.as_str()?;
             // Canonical entry: { "name", "socket", optional "port", "capabilities", "pid", "status", "version" }
+            // biomeOS `primal.list` emits `socket`/`socket_path` URLs
+            // (`tcp://host:port` or `unix://…`) instead of a bare `port` —
+            // recover the port from the URL when the field is absent.
             let port = entry
                 .get("port")
                 .and_then(serde_json::Value::as_u64)
-                .and_then(|p| u16::try_from(p).ok())?;
+                .and_then(|p| u16::try_from(p).ok())
+                .or_else(|| tcp_port_from_url(entry.get("socket_path")))
+                .or_else(|| tcp_port_from_url(entry.get("socket")))?;
             let capabilities = entry
                 .get("capabilities")
                 .and_then(|c| c.as_array())
@@ -125,6 +130,17 @@ fn try_biomeos_discovery(host: &str) -> Vec<ResolvedPrimal> {
             })
         })
         .collect()
+}
+
+/// Extract the port from a `tcp://host:port` socket URL.
+///
+/// Returns `None` for unix sockets and malformed URLs — those endpoints have
+/// no TCP door to probe.
+fn tcp_port_from_url(value: Option<&serde_json::Value>) -> Option<u16> {
+    let url = value?.as_str()?;
+    let rest = url.strip_prefix("tcp://")?;
+    let port_str = rest.rsplit(':').next()?;
+    port_str.parse().ok()
 }
 
 /// Probe a single primal for liveness via JSON-RPC `health.liveness`
@@ -246,6 +262,17 @@ mod tests {
 
         let none = by_capability(&primals, "nonexistent");
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn tcp_port_from_url_parses_tcp_urls() {
+        use serde_json::json;
+        assert_eq!(tcp_port_from_url(Some(&json!("tcp://127.0.0.1:9202"))), Some(9202));
+        assert_eq!(tcp_port_from_url(Some(&json!("tcp://10.0.0.5:7800"))), Some(7800));
+        // unix sockets and junk have no TCP door
+        assert_eq!(tcp_port_from_url(Some(&json!("unix:///tmp/songbird.sock"))), None);
+        assert_eq!(tcp_port_from_url(Some(&json!("tcp://127.0.0.1"))), None);
+        assert_eq!(tcp_port_from_url(None), None);
     }
 
     #[test]

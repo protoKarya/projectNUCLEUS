@@ -178,6 +178,8 @@ fn configure_primal_cmd(
     }
 }
 
+/// Scan `/proc` for a process whose command line contains `pattern` (Unix).
+#[cfg(unix)]
 pub async fn find_pid_by_pattern(pattern: &str) -> Option<String> {
     let mut entries = fs::read_dir("/proc").await.ok()?;
     while let Ok(Some(entry)) = entries.next_entry().await {
@@ -195,6 +197,97 @@ pub async fn find_pid_by_pattern(pattern: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// A Windows process: pid + command line (via CIM `Win32_Process`).
+#[cfg(windows)]
+#[derive(Clone)]
+struct WinProcess {
+    pid: String,
+    cmdline: String,
+}
+
+/// Snapshot TTL for the Windows process list — one status run scans the
+/// pattern once per primal; a single CIM enumeration covers them all.
+#[cfg(windows)]
+const WIN_PROC_TTL: Duration = Duration::from_secs(10);
+
+/// Cached `(fetched_at, processes)` snapshot.
+#[cfg(windows)]
+static WIN_PROC_CACHE: std::sync::Mutex<Option<(std::time::Instant, Vec<WinProcess>)>> =
+    std::sync::Mutex::new(None);
+
+/// Enumerate `(pid, command line)` pairs via `Get-CimInstance Win32_Process`.
+#[cfg(windows)]
+async fn enumerate_win_processes() -> Option<Vec<WinProcess>> {
+    let output = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Get-CimInstance Win32_Process | ForEach-Object { '{0}|{1}' -f $_.ProcessId, $_.CommandLine }",
+        ])
+        .output()
+        .await
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut procs = Vec::new();
+    for line in text.lines() {
+        if let Some((pid, cmdline)) = line.split_once('|') {
+            let pid = pid.trim();
+            if !pid.is_empty() {
+                procs.push(WinProcess {
+                    pid: pid.to_string(),
+                    cmdline: cmdline.trim().to_string(),
+                });
+            }
+        }
+    }
+    Some(procs)
+}
+
+/// Scan live processes for a command line containing `pattern` (Windows).
+///
+/// Patterns are built as `{plasmidBin}/primals/{name}` with mixed separators;
+/// both sides are normalized to forward slashes and lowercased so the match
+/// works against `N:\…\primals\songbird` and `N:/…/primals/songbird` alike.
+/// Path-based matching also keeps same-named foreign binaries (e.g. an MCP
+/// `squirrel.exe` outside plasmidBin) from shadowing the primal.
+#[cfg(windows)]
+pub async fn find_pid_by_pattern(pattern: &str) -> Option<String> {
+    let normalized = pattern.replace('\\', "/").to_lowercase();
+
+    let procs = {
+        let mut cache = WIN_PROC_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let fresh = cache
+            .as_ref()
+            .is_some_and(|(fetched, _)| fetched.elapsed() < WIN_PROC_TTL);
+        if fresh {
+            // `list` is `&Vec<WinProcess>`; clone the contents, not the reference.
+            cache
+                .as_ref()
+                .map_or_else(Vec::new, |(_, list)| list.to_vec())
+        } else {
+            drop(cache); // release before awaiting
+            let listed = enumerate_win_processes().await?;
+            let mut cache = WIN_PROC_CACHE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *cache = Some((std::time::Instant::now(), listed.clone()));
+            listed
+        }
+    };
+
+    procs.iter()
+        .find(|p| {
+            p.cmdline
+                .replace('\\', "/")
+                .to_lowercase()
+                .contains(&normalized)
+        })
+        .map(|p| p.pid.clone())
 }
 
 pub async fn verify_primals(
@@ -269,6 +362,8 @@ pub async fn hostname() -> String {
             return trimmed;
         }
     }
-    // Fallback: HOSTNAME env var
-    std::env::var("HOSTNAME").unwrap_or_else(|_| "unknown".into())
+    // Fallback: HOSTNAME env var (Unix), COMPUTERNAME (Windows)
+    std::env::var("HOSTNAME")
+        .or_else(|_| std::env::var("COMPUTERNAME"))
+        .unwrap_or_else(|_| "unknown".into())
 }
