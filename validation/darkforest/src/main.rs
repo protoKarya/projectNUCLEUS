@@ -163,7 +163,9 @@ fn run_inner_suites(cli: &Cli, host: &str, results: &mut Vec<check::CheckResult>
     if matches!(cli.suite.as_str(), "all" | "discovery") {
         let disc_start = Instant::now();
         let primals = discovery::resolve_primals(host);
-        let crypto_primals = discovery::by_capability(&primals, "crypto");
+        // Family match: the mesh advertises specific crypto caps (onion.encrypt,
+        // btsp.negotiate), not a generic "crypto".
+        let crypto_primals = discovery::crypto_providers(&primals);
         let names: Vec<&str> = crypto_primals.iter().map(|p| p.name.as_str()).collect();
         let disc_ms = u64::try_from(disc_start.elapsed().as_millis()).unwrap_or(0);
         results.push(check::CheckResult {

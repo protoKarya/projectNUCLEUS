@@ -318,7 +318,16 @@ async fn stop_all(cfg: &NucleusConfig) -> Result<(), DeployError> {
             let pattern = format!("{}/primals/{name}", cfg.plasmidbin_dir.display());
             // Find and stop processes matching this pattern
             if let Some(pid) = process::find_pid_by_pattern(&pattern).await {
+                #[cfg(unix)]
                 let _ = Command::new("kill").arg(&pid).output().await;
+                // Windows has no SIGTERM for console processes; taskkill /F is
+                // the reliable stop. NOTE: on a biomeOS-supervised stack, stop
+                // through biomeOS instead — force-killing here fights the supervisor.
+                #[cfg(windows)]
+                let _ = Command::new("taskkill")
+                    .args(["/PID", &pid, "/F"])
+                    .output()
+                    .await;
             }
         }
     }

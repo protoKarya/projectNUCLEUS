@@ -4,8 +4,14 @@ use crate::net::sudo_cmd;
 use std::time::SystemTime;
 
 fn cookie_permissions_acceptable(perms: &str, owner: &str) -> bool {
-    let perms_ok = perms == "600" || perms == "400";
     let gate_user = std::env::var("DARKFOREST_GATE_USER").unwrap_or_else(|_| whoami());
+    cookie_permissions_acceptable_with(perms, owner, &gate_user)
+}
+
+/// Injectable core — `gate_user` is passed in so unit tests stay hermetic
+/// instead of depending on the host's `whoami`/environment.
+fn cookie_permissions_acceptable_with(perms: &str, owner: &str, gate_user: &str) -> bool {
+    let perms_ok = perms == "600" || perms == "400";
     let owner_ok = owner == "root" || owner == gate_user;
     perms_ok && owner_ok
 }
@@ -269,17 +275,23 @@ mod tests {
 
     #[test]
     fn cookie_permissions_acceptable_for_irongate_400() {
-        assert!(cookie_permissions_acceptable("400", "irongate"));
+        // Hermetic: inject the gate user rather than relying on host whoami/env.
+        assert!(cookie_permissions_acceptable_with(
+            "400", "irongate", "irongate"
+        ));
     }
 
     #[test]
     fn cookie_permissions_rejects_world_readable() {
-        assert!(!cookie_permissions_acceptable("644", "root"));
+        assert!(!cookie_permissions_acceptable_with("644", "root", "root"));
     }
 
     #[test]
     fn cookie_permissions_rejects_wrong_owner() {
-        assert!(!cookie_permissions_acceptable("600", "nobody"));
+        // Hermetic: owner "nobody" is rejected when the gate user is "root".
+        assert!(!cookie_permissions_acceptable_with(
+            "600", "nobody", "root"
+        ));
     }
 
     #[test]

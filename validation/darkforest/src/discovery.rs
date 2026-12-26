@@ -190,6 +190,40 @@ pub fn by_capability<'a>(
         .collect()
 }
 
+/// Capability tokens that identify a crypto provider (family match).
+///
+/// The mesh advertises specific crypto capabilities (`onion.encrypt`,
+/// `btsp.negotiate`, …) rather than a generic `crypto`, so an exact-match
+/// query misses the real providers. Kept specific enough to avoid matching
+/// non-crypto capabilities (shading, compute, discovery, …).
+const CRYPTO_CAPABILITY_TOKENS: &[&str] = &[
+    "crypto",
+    "encrypt",
+    "decrypt",
+    "cipher",
+    "aead",
+    "chacha",
+    "btsp",
+    "tls",
+    "hmac",
+    "signature",
+    "keystore",
+    "pki",
+];
+
+/// Primals advertising any crypto-family capability.
+pub fn crypto_providers(primals: &[ResolvedPrimal]) -> Vec<&ResolvedPrimal> {
+    primals
+        .iter()
+        .filter(|p| {
+            p.capabilities.iter().any(|c| {
+                let cl = c.to_lowercase();
+                CRYPTO_CAPABILITY_TOKENS.iter().any(|t| cl.contains(t))
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,6 +296,38 @@ mod tests {
 
         let none = by_capability(&primals, "nonexistent");
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn crypto_providers_matches_family_not_exact() {
+        let primals = vec![
+            ResolvedPrimal {
+                name: "beardog".to_string(),
+                port: 9100,
+                source: DiscoverySource::CompiledDefault,
+                capabilities: vec!["onion.encrypt".to_string()],
+                live: true,
+            },
+            ResolvedPrimal {
+                name: "skunkbat".to_string(),
+                port: 9750,
+                source: DiscoverySource::CompiledDefault,
+                capabilities: vec!["btsp.negotiate".to_string()],
+                live: true,
+            },
+            ResolvedPrimal {
+                name: "coralreef".to_string(),
+                port: 9730,
+                source: DiscoverySource::CompiledDefault,
+                capabilities: vec!["wgsl".to_string(), "shader.compile.multi".to_string()],
+                live: true,
+            },
+        ];
+        let crypto = crypto_providers(&primals);
+        let names: Vec<&str> = crypto.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, vec!["beardog", "skunkbat"]);
+        // Exact "crypto" would have matched none of these.
+        assert!(by_capability(&primals, "crypto").is_empty());
     }
 
     #[test]

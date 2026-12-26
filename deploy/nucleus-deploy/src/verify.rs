@@ -646,16 +646,29 @@ async fn audit_unknown_method(
                 &format!("{tag_upper}-UNK"),
                 &format!("{slug} returns health for unknown method (P0-A stub pattern)"),
             );
-        } else if v.pointer("/error/code").and_then(Value::as_i64) == Some(-32601) {
-            report.pass(
-                &format!("{tag_upper}-UNK"),
-                &format!("{slug} correctly returns -32601 for unknown method"),
-            );
+        } else if let Some(code) = v.pointer("/error/code").and_then(Value::as_i64) {
+            // A refusal is what matters — the primal must NOT fall back to a
+            // health response. Beyond the standard -32601 (method not found),
+            // primals legitimately refuse with -32603 (songbird's "unknown
+            // JSON-RPC method") or -32600 (toadstool's connection-level auth
+            // refusal). All three prove the unknown method was not served.
+            if code == -32601 || code == -32603 || code == -32600 {
+                report.pass(
+                    &format!("{tag_upper}-UNK"),
+                    &format!("{slug} correctly refuses unknown method (error {code})"),
+                );
+            } else {
+                let trunc = &body[..body.len().min(80)];
+                report.warn(
+                    &format!("{tag_upper}-UNK"),
+                    &format!("{slug} unexpected error {code} for unknown method: {trunc}"),
+                );
+            }
         } else {
             let trunc = &body[..body.len().min(80)];
             report.warn(
                 &format!("{tag_upper}-UNK"),
-                &format!("{slug} unexpected response for unknown method: {trunc}"),
+                &format!("{slug} served a result for unknown method: {trunc}"),
             );
         }
     } else {
@@ -665,6 +678,40 @@ async fn audit_unknown_method(
             &format!("{slug} non-JSON response: {trunc}"),
         );
     }
+}
+
+/// Read-only introspection methods that are public by design (federation /
+/// monitoring). These legitimately answer without BTSP gating, so they are not
+/// valid probes for the gating check.
+fn is_public_introspection_method(method: &str) -> bool {
+    matches!(
+        method,
+        "mesh.status"
+            | "tower.mesh_status"
+            | "tower.health"
+            | "health.liveness"
+            | "version"
+            | "info"
+            | "ping"
+    )
+}
+
+/// Error message indicating an auth-level refusal (BTSP / riboCipher /
+/// signature / session), as opposed to param or internal validation.
+fn is_auth_refusal_message(msg: &str) -> bool {
+    let m = msg.to_lowercase();
+    [
+        "ribocipher",
+        "signature",
+        "unauthorized",
+        "authentication",
+        "btsp",
+        "session",
+        "connection rejected",
+        "forbidden",
+    ]
+    .iter()
+    .any(|t| m.contains(t))
 }
 
 /// Detect the P0-A health-only stub pattern: the primal returns a health
@@ -709,17 +756,72 @@ async fn audit_btsp_gating(host: &str, port: u16, slug: &str, report: &mut Repor
 
     if let Ok(v) = serde_json::from_str::<Value>(&body) {
         let error_code = v.pointer("/error/code").and_then(Value::as_i64);
+
+        // A success result (no error) means the primal PROCESSED the call.
+        if error_code.is_none() && v.get("result").is_some() {
+            if is_public_introspection_method(method) {
+                // Public read-only introspection answers by design; it is not
+                // a gating probe, so this check is not applicable.
+                report.skip(
+                    &tag,
+                    &format!(
+                        "{slug} {method} is public introspection (federation/monitoring) — gating not applicable"
+                    ),
+                );
+            } else {
+                report.fail(
+                    &tag,
+                    &format!(
+                        "{slug} processed gated action {method} WITHOUT auth — BTSP gating absent"
+                    ),
+                );
+            }
+            return;
+        }
+
         match error_code {
             Some(-32001) => {
                 report.pass(
                     &tag,
-                    &format!("{slug} correctly rejects unauthenticated {method}"),
+                    &format!("{slug} correctly rejects unauthenticated {method} (-32001)"),
                 );
+            }
+            Some(-32600) => {
+                let msg = v
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if is_auth_refusal_message(msg) {
+                    report.pass(
+                        &tag,
+                        &format!(
+                            "{slug} correctly rejects unauthenticated {method} (auth refusal)"
+                        ),
+                    );
+                } else {
+                    let trunc = &body[..body.len().min(80)];
+                    report.warn(
+                        &tag,
+                        &format!("{slug} unexpected -32600 for BTSP-gated {method}: {trunc}"),
+                    );
+                }
             }
             Some(-32601) => {
                 report.warn(
                     &tag,
-                    &format!("{slug} method {method} not found (-32601, may not be implemented)"),
+                    &format!(
+                        "{slug} method {method} not implemented (-32601) — gating not testable"
+                    ),
+                );
+            }
+            Some(-32602) | Some(-32603) => {
+                // Refused at param/internal validation before auth — the call
+                // was not served, but this does not prove auth gating.
+                report.warn(
+                    &tag,
+                    &format!(
+                        "{slug} refused {method} at param/internal validation — auth gating not proven"
+                    ),
                 );
             }
             _ => {
