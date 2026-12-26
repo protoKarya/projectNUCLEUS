@@ -224,6 +224,186 @@ pub fn crypto_providers(primals: &[ResolvedPrimal]) -> Vec<&ResolvedPrimal> {
         .collect()
 }
 
+// ============================================================================
+// Tower Atomic topology (IPC-aware)
+// ============================================================================
+
+/// Transport a primal is reachable through in the Tower Atomic mesh.
+///
+/// Tower Atomic is IPC-first: most primals expose a `unix://` door registered
+/// in biomeOS `primal.list`, and only a subset also open a `tcp://` door. A
+/// TCP-only validator sees a fraction of the real topology; `Transport`
+/// records *how* each primal is linked so tower linkage can be reported
+/// honestly instead of silently dropping every IPC-only primal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transport {
+    /// Reachable over a TCP door (`tcp://host:port`).
+    Tcp,
+    /// Reachable over the Tower Atomic IPC door (`unix://…` / named pipe).
+    Ipc,
+    /// Endpoint present but neither TCP nor a recognised IPC URL.
+    Unknown,
+}
+
+impl std::fmt::Display for Transport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Tcp => write!(f, "tcp"),
+            Self::Ipc => write!(f, "ipc"),
+            Self::Unknown => write!(f, "unknown"),
+        }
+    }
+}
+
+/// A primal as linked into the Tower Atomic mesh, with transport + liveness.
+#[derive(Debug, Clone)]
+pub struct TowerPrimal {
+    pub name: String,
+    pub transport: Transport,
+    /// TCP port when `transport == Tcp`, else 0.
+    pub port: u16,
+    /// Raw socket URL from biomeOS (`tcp://…` / `unix://…`), if any.
+    pub socket_path: Option<String>,
+    /// biomeOS lifecycle status (`running` / `unreachable`), if reported.
+    pub biomeos_status: Option<String>,
+    /// Whether biomeOS reports the primal as running.
+    pub live: bool,
+}
+
+impl TowerPrimal {
+    /// True when the primal has any Tower Atomic door (TCP or IPC).
+    pub fn linked(&self) -> bool {
+        !matches!(self.transport, Transport::Unknown)
+    }
+}
+
+/// Resolve the full Tower Atomic topology (TCP *and* IPC primals).
+///
+/// Unlike [`resolve_primals`] — which keeps only the TCP-probeable subset for
+/// port-based probing — this returns every primal biomeOS `primal.list`
+/// reports, tagged with its transport, so validator checks can report true
+/// tower linkage. Deduplicates by name, preferring a TCP door when a primal
+/// exposes both. Falls back to the compiled registry when biomeOS is offline.
+pub fn resolve_tower_topology(host: &str) -> Vec<TowerPrimal> {
+    if let Some(topology) = try_tower_discovery(host) {
+        return topology;
+    }
+    nucleus_primals::PRIMALS
+        .iter()
+        .map(|def| {
+            let port = std::env::var(def.env_key)
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(def.default_port);
+            TowerPrimal {
+                name: def.slug.to_string(),
+                transport: Transport::Tcp,
+                port,
+                socket_path: None,
+                biomeos_status: None,
+                live: false,
+            }
+        })
+        .collect()
+}
+
+/// Query biomeOS `primal.list` and build the full tower topology, or `None`
+/// when biomeOS is unreachable / the response is malformed.
+fn try_tower_discovery(host: &str) -> Option<Vec<TowerPrimal>> {
+    let biomeos_port = port_for("biomeos");
+    let payload = r#"{"jsonrpc":"2.0","method":"primal.list","params":{},"id":1}"#;
+    let body = send_jsonrpc_newline(host, biomeos_port, payload, DISCOVERY_TIMEOUT_MS)?;
+    let value: serde_json::Value = serde_json::from_str(&body).ok()?;
+    let result = value.get("result")?;
+    let entries = result
+        .get("primals")
+        .and_then(|p| p.as_array())
+        .or_else(|| result.as_array())?;
+
+    // Deduplicate by name, preferring a TCP door over an IPC door.
+    let mut by_name: Vec<TowerPrimal> = Vec::new();
+    for entry in entries {
+        let Some(tp) = parse_tower_entry(entry) else {
+            continue;
+        };
+        match by_name.iter_mut().find(|p| p.name == tp.name) {
+            Some(existing) => {
+                // Prefer the probeable TCP door; keep the richer record.
+                if existing.transport != Transport::Tcp && tp.transport == Transport::Tcp {
+                    *existing = tp;
+                }
+            }
+            None => by_name.push(tp),
+        }
+    }
+    Some(by_name)
+}
+
+/// Parse one biomeOS `primal.list` entry into a [`TowerPrimal`].
+fn parse_tower_entry(entry: &serde_json::Value) -> Option<TowerPrimal> {
+    let name = entry.get("name")?.as_str()?.to_string();
+    let status = entry
+        .get("status")
+        .and_then(|s| s.as_str())
+        .map(String::from);
+    let socket = entry
+        .get("socket_path")
+        .or_else(|| entry.get("socket"))
+        .and_then(|s| s.as_str());
+
+    // Transport + port: bare `port` field, then tcp:// URL, then unix:// IPC.
+    let bare_port = entry
+        .get("port")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|p| u16::try_from(p).ok());
+    let url_port = tcp_port_from_str(socket);
+    let (transport, port) = if let Some(p) = bare_port.or(url_port) {
+        (Transport::Tcp, p)
+    } else if socket.is_some_and(|s| s.starts_with("unix://")) {
+        (Transport::Ipc, 0)
+    } else {
+        (Transport::Unknown, 0)
+    };
+
+    let live = status.as_deref() == Some("running");
+    Some(TowerPrimal {
+        name,
+        transport,
+        port,
+        socket_path: socket.map(String::from),
+        biomeos_status: status,
+        live,
+    })
+}
+
+/// Extract the port from a `tcp://host:port` URL string.
+fn tcp_port_from_str(url: Option<&str>) -> Option<u16> {
+    let rest = url?.strip_prefix("tcp://")?;
+    let port_str = rest.rsplit(':').next()?;
+    port_str.parse().ok()
+}
+
+/// Primals linked into the Tower Atomic mesh (any TCP or IPC door).
+pub fn tower_linked(primals: &[TowerPrimal]) -> Vec<&TowerPrimal> {
+    primals.iter().filter(|p| p.linked()).collect()
+}
+
+/// Primals reachable over a TCP door.
+pub fn tcp_linked(primals: &[TowerPrimal]) -> Vec<&TowerPrimal> {
+    primals
+        .iter()
+        .filter(|p| p.transport == Transport::Tcp)
+        .collect()
+}
+
+/// Primals linked only over the Tower Atomic IPC door (no TCP).
+pub fn ipc_only(primals: &[TowerPrimal]) -> Vec<&TowerPrimal> {
+    primals
+        .iter()
+        .filter(|p| p.transport == Transport::Ipc)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,5 +580,112 @@ mod tests {
         let debug = format!("{p:?}");
         assert!(debug.contains("test"));
         assert!(debug.contains("1234"));
+    }
+
+    #[test]
+    fn parse_tower_entry_detects_tcp_transport() {
+        let entry = serde_json::json!({
+            "name": "loamspine",
+            "socket": "tcp://127.0.0.1:9202",
+            "status": "running"
+        });
+        let tp = parse_tower_entry(&entry).unwrap();
+        assert_eq!(tp.name, "loamspine");
+        assert_eq!(tp.transport, Transport::Tcp);
+        assert_eq!(tp.port, 9202);
+        assert!(tp.live);
+        assert_eq!(tp.biomeos_status.as_deref(), Some("running"));
+    }
+
+    #[test]
+    fn parse_tower_entry_detects_ipc_transport() {
+        let entry = serde_json::json!({
+            "name": "nestgate",
+            "socket_path": "unix://N:/runtime/nestgate.sock",
+            "status": "running"
+        });
+        let tp = parse_tower_entry(&entry).unwrap();
+        assert_eq!(tp.transport, Transport::Ipc);
+        assert_eq!(tp.port, 0);
+        assert!(tp.live);
+        assert!(tp.linked());
+    }
+
+    #[test]
+    fn parse_tower_entry_unreachable_is_not_live() {
+        let entry = serde_json::json!({
+            "name": "compute",
+            "socket": "unix://N:/runtime/compute.sock",
+            "status": "unreachable"
+        });
+        let tp = parse_tower_entry(&entry).unwrap();
+        assert!(!tp.live);
+    }
+
+    #[test]
+    fn parse_tower_entry_requires_name() {
+        let entry = serde_json::json!({ "socket": "tcp://127.0.0.1:1" });
+        assert!(parse_tower_entry(&entry).is_none());
+    }
+
+    #[test]
+    fn parse_tower_entry_bare_port_is_tcp() {
+        let entry = serde_json::json!({ "name": "x", "port": 8080, "status": "running" });
+        let tp = parse_tower_entry(&entry).unwrap();
+        assert_eq!(tp.transport, Transport::Tcp);
+        assert_eq!(tp.port, 8080);
+    }
+
+    #[test]
+    fn tower_classification_helpers_partition_by_transport() {
+        let topology = vec![
+            TowerPrimal {
+                name: "a".to_string(),
+                transport: Transport::Tcp,
+                port: 1,
+                socket_path: None,
+                biomeos_status: None,
+                live: true,
+            },
+            TowerPrimal {
+                name: "b".to_string(),
+                transport: Transport::Ipc,
+                port: 0,
+                socket_path: None,
+                biomeos_status: None,
+                live: true,
+            },
+            TowerPrimal {
+                name: "c".to_string(),
+                transport: Transport::Unknown,
+                port: 0,
+                socket_path: None,
+                biomeos_status: None,
+                live: false,
+            },
+        ];
+        let linked: Vec<&str> = tower_linked(&topology).iter().map(|p| p.name.as_str()).collect();
+        let tcp: Vec<&str> = tcp_linked(&topology).iter().map(|p| p.name.as_str()).collect();
+        let ipc: Vec<&str> = ipc_only(&topology).iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(linked, vec!["a", "b"]); // Unknown is not linked
+        assert_eq!(tcp, vec!["a"]);
+        assert_eq!(ipc, vec!["b"]);
+    }
+
+    #[test]
+    fn resolve_tower_topology_offline_returns_registry() {
+        let topology = resolve_tower_topology("192.0.2.1");
+        assert_eq!(topology.len(), 19);
+        for tp in &topology {
+            assert_eq!(tp.transport, Transport::Tcp);
+            assert!(!tp.live);
+        }
+    }
+
+    #[test]
+    fn transport_display() {
+        assert_eq!(format!("{}", Transport::Tcp), "tcp");
+        assert_eq!(format!("{}", Transport::Ipc), "ipc");
+        assert_eq!(format!("{}", Transport::Unknown), "unknown");
     }
 }

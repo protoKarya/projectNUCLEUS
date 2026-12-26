@@ -559,6 +559,78 @@ PASS: {pass}  FAIL: {fail}  SKIP: {skip}  WARN: {warn}
 
 // ── Local RPC surface audit (vertebrate self-check) ──
 
+/// How a primal is linked into the Tower Atomic mesh, per biomeOS `primal.list`.
+struct TowerLink {
+    /// `"tcp"` (probeable TCP door), `"ipc"` (Tower Atomic uds/named-pipe door),
+    /// or `"unknown"`.
+    transport: &'static str,
+    /// biomeOS lifecycle status (`running` / `unreachable`).
+    live: bool,
+}
+
+/// Query biomeOS `primal.list` and build a slug → [`TowerLink`] map.
+///
+/// The Tower Atomic mesh is IPC-first: most primals expose a `unix://` door
+/// registered in biomeOS, and only a subset also open a TCP door. A TCP-only
+/// audit otherwise misreports every IPC-first primal as "not responding". This
+/// map lets the audit report true tower linkage. Returns an empty map when
+/// biomeOS is unreachable (the audit then falls back to TCP probing).
+///
+/// Deduplicates by name, preferring a TCP door over an IPC door.
+async fn fetch_tower_topology(cfg: &NucleusConfig) -> std::collections::HashMap<String, TowerLink> {
+    let mut map = std::collections::HashMap::new();
+    let biomeos_port = cfg.port_for("biomeos");
+    let payload = r#"{"jsonrpc":"2.0","method":"primal.list","params":{},"id":1}"#;
+    let Some(body) = crate::rpc::probe_rpc("127.0.0.1", biomeos_port, payload).await else {
+        return map;
+    };
+    let Ok(v) = serde_json::from_str::<Value>(&body) else {
+        return map;
+    };
+    let Some(result) = v.get("result") else {
+        return map;
+    };
+    let Some(entries) = result
+        .get("primals")
+        .and_then(|p| p.as_array())
+        .or_else(|| result.as_array())
+    else {
+        return map;
+    };
+
+    for entry in entries {
+        let Some(name) = entry.get("name").and_then(|s| s.as_str()) else {
+            continue;
+        };
+        let status = entry.get("status").and_then(|s| s.as_str()).unwrap_or("");
+        let socket = entry
+            .get("socket_path")
+            .or_else(|| entry.get("socket"))
+            .and_then(|s| s.as_str());
+        let live = status == "running";
+        let bare_port = entry.get("port").and_then(|p| p.as_u64());
+        let transport: &'static str = if bare_port.is_some()
+            || socket.is_some_and(|s| s.starts_with("tcp://"))
+        {
+            "tcp"
+        } else if socket.is_some_and(|s| s.starts_with("unix://")) {
+            "ipc"
+        } else {
+            "unknown"
+        };
+
+        // Prefer a TCP door when a primal exposes both (probeable).
+        let prefer = match map.get(name) {
+            None => true,
+            Some(existing) => existing.transport != "tcp" && transport == "tcp",
+        };
+        if prefer {
+            map.insert(name.to_string(), TowerLink { transport, live });
+        }
+    }
+    map
+}
+
 async fn run_rpc_audit(cfg: &NucleusConfig) -> Result<bool, VerifyError> {
     log("═══════════════════════════════════════════════════════════");
     log("  Vertebrate Self-Audit — Local RPC Surface");
@@ -567,6 +639,15 @@ async fn run_rpc_audit(cfg: &NucleusConfig) -> Result<bool, VerifyError> {
 
     let host = "127.0.0.1";
     let mut report = Report::new();
+    let topology = fetch_tower_topology(cfg).await;
+    if topology.is_empty() {
+        log("  (biomeOS topology unavailable — falling back to TCP-only probing)");
+    } else {
+        log(&format!(
+            "  Tower Atomic topology: {} primals registered in biomeOS",
+            topology.len()
+        ));
+    }
 
     for slug in nucleus_primals::deployable_slugs() {
         let Some(def) = nucleus_primals::lookup(slug) else {
@@ -574,7 +655,7 @@ async fn run_rpc_audit(cfg: &NucleusConfig) -> Result<bool, VerifyError> {
         };
         let port = cfg.port_for(slug);
         log(&format!("── {slug} (:{port}) ──"));
-        audit_single_primal(host, port, slug, def, &mut report).await;
+        audit_single_primal(host, port, slug, def, &topology, &mut report).await;
         log("");
     }
 
@@ -594,18 +675,62 @@ async fn audit_single_primal(
     port: u16,
     slug: &str,
     def: &nucleus_primals::PrimalDef,
+    topology: &std::collections::HashMap<String, TowerLink>,
     report: &mut Report,
 ) {
     let tag_upper = slug.to_uppercase();
 
+    // Tower-aware liveness: probe the TCP door first (a primal may expose both
+    // a uds door in the topology and a TCP door — e.g. toadstool). Only when
+    // the TCP door is silent do we consult the biomeOS Tower Atomic topology,
+    // so IPC-first primals are reported as "linked via IPC, running" instead of
+    // a misleading "not responding".
     let probe_req = r#"{"jsonrpc":"2.0","method":"health.liveness","id":1}"#;
     let health = crate::rpc::probe_rpc(host, port, probe_req).await;
 
     if health.is_none() {
-        report.skip(
-            &format!("{tag_upper}-LIVE"),
-            &format!("{slug} not responding on :{port}"),
-        );
+        match topology.get(slug) {
+            Some(link) if link.transport == "ipc" && link.live => {
+                report.skip(
+                    &format!("{tag_upper}-LIVE"),
+                    &format!(
+                        "{slug} linked via Tower Atomic IPC (uds), running — no TCP door on this seat; TCP surface audit not applicable"
+                    ),
+                );
+                if def.btsp_required {
+                    report.skip(
+                        &format!("{tag_upper}-BTSP"),
+                        &format!(
+                            "{slug} auth-genetics inheritance not TCP-probeable (IPC door)"
+                        ),
+                    );
+                }
+            }
+            Some(link) if link.transport == "ipc" => {
+                report.warn(
+                    &format!("{tag_upper}-LIVE"),
+                    &format!(
+                        "{slug} linked via Tower Atomic IPC but biomeOS reports it unreachable"
+                    ),
+                );
+            }
+            Some(_) => {
+                report.skip(
+                    &format!("{tag_upper}-LIVE"),
+                    &format!(
+                        "{slug} registered in tower topology but not responding on :{port}"
+                    ),
+                );
+            }
+            None => {
+                report.skip(
+                    &format!("{tag_upper}-LIVE"),
+                    &format!(
+                        "{slug} not responding on :{port} and not registered in the Tower Atomic topology"
+                    ),
+                );
+            }
+        }
         return;
     }
     report.pass(
@@ -724,7 +849,12 @@ fn is_health_stub_response(v: &Value) -> bool {
     })
 }
 
-/// Verify that a BTSP-gated primal rejects unauthenticated calls with -32001.
+/// Verify that a primal inherits security-provider auth genetics (beardog):
+/// an unauthenticated gated call must be refused **at the auth layer**, not at
+/// param validation and not served. A primal that refuses with an auth-level
+/// error (-32001 / auth-bearing -32600) is inheriting beardog-style auth
+/// genetics; one that refuses at param validation has no inherited auth gate
+/// to prove, and one with no gated surface is unverifiable.
 async fn audit_btsp_gating(host: &str, port: u16, slug: &str, report: &mut Report) {
     let method = match slug {
         "toadstool" => "compute.dispatch",
@@ -772,7 +902,7 @@ async fn audit_btsp_gating(host: &str, port: u16, slug: &str, report: &mut Repor
                 report.fail(
                     &tag,
                     &format!(
-                        "{slug} processed gated action {method} WITHOUT auth — BTSP gating absent"
+                        "{slug} processed gated action {method} WITHOUT auth — not inheriting beardog auth genetics"
                     ),
                 );
             }
@@ -783,7 +913,9 @@ async fn audit_btsp_gating(host: &str, port: u16, slug: &str, report: &mut Repor
             Some(-32001) => {
                 report.pass(
                     &tag,
-                    &format!("{slug} correctly rejects unauthenticated {method} (-32001)"),
+                    &format!(
+                        "{slug} inherits security-provider auth — refuses unauthenticated {method} at the auth layer (-32001)"
+                    ),
                 );
             }
             Some(-32600) => {
@@ -795,14 +927,14 @@ async fn audit_btsp_gating(host: &str, port: u16, slug: &str, report: &mut Repor
                     report.pass(
                         &tag,
                         &format!(
-                            "{slug} correctly rejects unauthenticated {method} (auth refusal)"
+                            "{slug} inherits security-provider auth — refuses unauthenticated {method} with an auth-level refusal"
                         ),
                     );
                 } else {
                     let trunc = &body[..body.len().min(80)];
                     report.warn(
                         &tag,
-                        &format!("{slug} unexpected -32600 for BTSP-gated {method}: {trunc}"),
+                        &format!("{slug} unexpected -32600 for gated {method}: {trunc}"),
                     );
                 }
             }
@@ -810,17 +942,18 @@ async fn audit_btsp_gating(host: &str, port: u16, slug: &str, report: &mut Repor
                 report.warn(
                     &tag,
                     &format!(
-                        "{slug} method {method} not implemented (-32601) — gating not testable"
+                        "{slug} has no gated surface for {method} (-32601) — auth-genetics inheritance unverifiable"
                     ),
                 );
             }
             Some(-32602) | Some(-32603) => {
-                // Refused at param/internal validation before auth — the call
-                // was not served, but this does not prove auth gating.
+                // Refused at param/internal validation *before* the auth layer —
+                // the call was not served, but the primal has no inherited auth
+                // gate to prove, so genetics inheritance is unconfirmed.
                 report.warn(
                     &tag,
                     &format!(
-                        "{slug} refused {method} at param/internal validation — auth gating not proven"
+                        "{slug} does not inherit beardog auth genetics — {method} refused at param/internal validation before the auth layer"
                     ),
                 );
             }
@@ -828,7 +961,7 @@ async fn audit_btsp_gating(host: &str, port: u16, slug: &str, report: &mut Repor
                 let trunc = &body[..body.len().min(80)];
                 report.warn(
                     &tag,
-                    &format!("{slug} unexpected response for BTSP-gated {method}: {trunc}"),
+                    &format!("{slug} unexpected response for gated {method}: {trunc}"),
                 );
             }
         }

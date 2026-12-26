@@ -69,7 +69,11 @@ pub async fn send_jsonrpc_with_timeout(
             line_payload.push('\n');
         }
         writer.write_all(line_payload.as_bytes()).await?;
-        writer.shutdown().await?;
+        // NB: no writer.shutdown() here. Half-closing the write side before
+        // reading the response is unfaithful to a real client, and some doors
+        // (toadstool's riboCipher framing) treat it as a dead connection and
+        // abort instead of answering. The newline delimits the request; the
+        // stream closes when this function returns.
 
         let mut buf_reader = BufReader::new(reader);
         let mut response = String::new();

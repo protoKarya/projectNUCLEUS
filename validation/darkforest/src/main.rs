@@ -189,5 +189,46 @@ fn run_inner_suites(cli: &Cli, host: &str, results: &mut Vec<check::CheckResult>
             elapsed_ms: disc_ms,
             timestamp: iso_now(),
         });
+
+        // DISC-02: Tower Atomic linkage — how every primal is linked into the
+        // mesh (TCP door vs Tower Atomic IPC door) and whether it is running.
+        // The TCP-only DISC-01/resolve_primals view misses IPC-first primals;
+        // this reports the true topology so "no response on :port" SKIPs become
+        // honest "linked via IPC / running" (or "not running") findings.
+        let tower_start = Instant::now();
+        let topology = discovery::resolve_tower_topology(host);
+        let linked = discovery::tower_linked(&topology);
+        let tcp = discovery::tcp_linked(&topology);
+        let ipc = discovery::ipc_only(&topology);
+        let running = topology.iter().filter(|p| p.live).count();
+        let tower_ms = u64::try_from(tower_start.elapsed().as_millis()).unwrap_or(0);
+        let linked_names: Vec<String> = linked
+            .iter()
+            .map(|p| format!("{}({})", p.name, p.transport))
+            .collect();
+        results.push(check::CheckResult {
+            id: "DISC-02".to_string(),
+            suite: "discovery".to_string(),
+            category: check::Category::Network,
+            severity: check::Severity::Info,
+            status: if linked.is_empty() {
+                check::Status::KnownGap
+            } else {
+                check::Status::Pass
+            },
+            title: "Tower Atomic linkage".to_string(),
+            evidence: format!(
+                "{} primals in topology: {} linked ({} tcp, {} ipc-only), {} running — {}",
+                topology.len(),
+                linked.len(),
+                tcp.len(),
+                ipc.len(),
+                running,
+                linked_names.join(", ")
+            ),
+            remediation: String::new(),
+            elapsed_ms: tower_ms,
+            timestamp: iso_now(),
+        });
     }
 }
